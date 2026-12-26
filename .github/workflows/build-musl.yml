@@ -26,7 +26,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     env:
-      CARGO_BUILD_JOBS: "4"
+      CARGO_BUILD_JOBS: ${{ matrix.jobs }}
       TARGET: ${{ matrix.target }}
       CONTAINER_TOOL: docker
       CI: "true"
@@ -36,8 +36,11 @@ jobs:
         include:
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
+            jobs: "4"
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
+            # Fat LTO link OOM-killed on the 16 GB arm runner at jobs=4.
+            jobs: "2"
     steps:
       - name: Free disk space
         run: |
@@ -70,6 +73,20 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Vector version: ${version}"
+
+      # aarch64 fat-LTO link exceeds the 16 GB runner memory (SIGKILL after
+      # ~45 min in run 51928134503). Thin LTO keeps most of the benefit at a
+      # fraction of the link-time memory. x86_64 keeps upstream fat LTO.
+      - name: Use thin LTO on aarch64
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        working-directory: vector
+        run: |
+          sed -i 's/^lto = "fat"/lto = "thin"/' Cargo.toml
+          grep -A2 'profile.release' Cargo.toml
+          sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile \
+            && sudo mkswap /swapfile && sudo swapon /swapfile || true
+          free -h
+          df -h /
 
       - name: Build and verify the musl executable
         working-directory: vector
